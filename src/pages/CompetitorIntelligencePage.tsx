@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Plus, Search, Upload, X } from 'lucide-react';
 import { useToast } from '../components/ToastContext.tsx';
 import {
@@ -19,6 +19,7 @@ const PAGE_SIZE = 12;
 export const CompetitorIntelligencePage: React.FC = () => {
   const { activeBusiness, apiFetch } = useAuth();
   const { pushToast } = useToast();
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [comparisons, setComparisons] = useState<any[]>([]);
   const [competitorName, setCompetitorName] = useState('');
@@ -174,11 +175,28 @@ export const CompetitorIntelligencePage: React.FC = () => {
               <Globe className="w-3.5 h-3.5" />
               <span>Authorized API Sync</span>
             </button>
-            <label className={`${secondaryBtnClass} cursor-pointer`}>
+            <input
+              ref={importInputRef}
+              type="file"
+              aria-label="Import competitor prices CSV or Excel file"
+              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              className="sr-only"
+              onChange={handleImport}
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (importInputRef.current) {
+                  importInputRef.current.value = '';
+                  importInputRef.current.click();
+                }
+              }}
+              className={secondaryBtnClass}
+            >
               <Upload className="w-3.5 h-3.5" />
               <span>Import CSV/XLSX</span>
-              <input type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={handleImport} />
-            </label>
+            </button>
           </>
         }
       />

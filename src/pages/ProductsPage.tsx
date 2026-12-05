@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Edit2, Package, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { useToast } from '../components/ToastContext.tsx';
 import {
@@ -58,6 +58,7 @@ const PAGE_SIZE = 12;
 export const ProductsPage: React.FC = () => {
   const { activeBusiness, apiFetch } = useAuth();
   const { pushToast } = useToast();
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -256,11 +257,28 @@ export const ProductsPage: React.FC = () => {
         subtitle="Manage selling prices, procurement costs, operational expenses, and stock thresholds."
         actions={
           <>
-            <label className={`${secondaryBtnClass} cursor-pointer`}>
+            <input
+              ref={importInputRef}
+              type="file"
+              aria-label="Import products CSV or Excel file"
+              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              className="sr-only"
+              onChange={handleCsvImport}
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (importInputRef.current) {
+                  importInputRef.current.value = '';
+                  importInputRef.current.click();
+                }
+              }}
+              className={secondaryBtnClass}
+            >
               <Upload className="w-3.5 h-3.5" />
               <span>Import CSV/XLSX</span>
-              <input type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={handleCsvImport} />
-            </label>
+            </button>
             <button type="button" onClick={openAdd} className={primaryBtnClass}>
               <Plus className="w-3.5 h-3.5" />
               <span>Add Product</span>

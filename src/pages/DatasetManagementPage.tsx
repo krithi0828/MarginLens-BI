@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Database, FileSpreadsheet, ShieldAlert, Trash2, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Database, FileSpreadsheet, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
 import { useToast } from '../components/ToastContext.tsx';
 import {
   ConfirmModal,
@@ -12,6 +12,16 @@ import {
   inputControlClass,
 } from '../components/ui/EnterprisePrimitives.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+
+const ACCEPTED_EXTENSIONS = ['csv', 'xlsx', 'xls'];
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const CANONICAL_LABELS: Record<string, { label: string; required?: boolean }> = {
   product_id: { label: 'Product ID / SKU', required: true },
@@ -32,16 +42,23 @@ const CANONICAL_LABELS: Record<string, { label: string; required?: boolean }> = 
 };
 
 export const DatasetManagementPage: React.FC = () => {
-  const { activeBusiness, apiFetch } = useAuth();
+  const { activeBusiness, apiFetch, token } = useAuth();
   const { pushToast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasPendingRef = useRef(false);
   const [datasets, setDatasets] = useState<any[]>([]);
   const [stagedUploads, setStagedUploads] = useState<any[]>([]);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStageLabel, setUploadStageLabel] = useState<string | null>(null);
   const [pendingUpload, setPendingUpload] = useState<any>(null);
   const [mapping, setMapping] = useState<Record<string, string | null>>({});
   const [validationResult, setValidationResult] = useState<any>(null);
   const [discardTargetId, setDiscardTargetId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+
+  hasPendingRef.current = Boolean(pendingUpload);
 
   const load = useCallback(async () => {
     if (!activeBusiness) return;
@@ -55,7 +72,7 @@ export const DatasetManagementPage: React.FC = () => {
       setStagedUploads(stagedList);
 
       // Automatically resume latest un-ingested staged upload across reloads/restarts
-      if (stagedList.length > 0 && !pendingUpload) {
+      if (stagedList.length > 0 && !hasPendingRef.current) {
         const latest = stagedList[0];
         setPendingUpload({
           uploadId: latest.uploadId,
@@ -84,26 +101,144 @@ export const DatasetManagementPage: React.FC = () => {
     } catch (err: any) {
       setMessage({ type: 'error', text: err?.message || 'Failed to load datasets.' });
     }
-  }, [activeBusiness, apiFetch, pendingUpload]);
+  }, [activeBusiness, apiFetch]);
 
   useEffect(() => {
+    setSelectedFile(null);
+    setUploadProgress(null);
+    setUploadStageLabel(null);
+    setPendingUpload(null);
+    setValidationResult(null);
+    setMessage(null);
     load();
-  }, [load]);
+  }, [activeBusiness?.id, load]);
 
   if (!activeBusiness) return null;
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleTriggerFilePicker = () => {
+    if (busy) return;
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null;
+    e.target.value = '';
     if (!file) return;
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (!ACCEPTED_EXTENSIONS.includes(ext)) {
+      const errMsg = `Unsupported file "${file.name}". Please select a .csv, .xlsx, or .xls file.`;
+      setSelectedFile(null);
+      setMessage({ type: 'error', text: errMsg });
+      pushToast({ variant: 'error', message: errMsg });
+      return;
+    }
+
+    if (file.size === 0) {
+      const errMsg = `Selected file "${file.name}" is empty (0 bytes).`;
+      setSelectedFile(null);
+      setMessage({ type: 'error', text: errMsg });
+      pushToast({ variant: 'error', message: errMsg });
+      return;
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      const errMsg = `Selected file "${file.name}" (${formatFileSize(file.size)}) exceeds the 15 MB upload limit.`;
+      setSelectedFile(null);
+      setMessage({ type: 'error', text: errMsg });
+      pushToast({ variant: 'error', message: errMsg });
+      return;
+    }
+
+    setSelectedFile(file);
+    setUploadProgress(null);
+    setUploadStageLabel(null);
+    setMessage(null);
+  };
+
+  const handleClearSelectedFile = () => {
+    if (busy) return;
+    setSelectedFile(null);
+    setUploadProgress(null);
+    setUploadStageLabel(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const uploadFormDataWithProgress = (fd: FormData, fileName: string): Promise<any> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/datasets/upload', true);
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+          setUploadProgress(pct);
+          setUploadStageLabel(`Uploading ${fileName}… ${pct}%`);
+        } else {
+          setUploadStageLabel(`Uploading ${fileName}…`);
+        }
+      };
+
+      xhr.upload.onload = () => {
+        setUploadProgress(100);
+        setUploadStageLabel('Parsing columns & running quality inspection…');
+      };
+
+      xhr.onload = () => {
+        let parsed: any = {};
+        try {
+          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+        } catch {
+          parsed = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed);
+        } else {
+          reject(new Error(parsed?.error || `Upload failed with status ${xhr.status}.`));
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new Error('Network error while uploading dataset. Please check your connection and try again.'));
+      };
+
+      xhr.onabort = () => {
+        reject(new Error('Dataset upload was aborted.'));
+      };
+
+      xhr.send(fd);
+    });
+  };
+
+  const handleUploadDataset = async () => {
+    if (!selectedFile) {
+      setMessage({ type: 'error', text: 'Please select a CSV, XLSX, or XLS file before uploading.' });
+      return;
+    }
+
+    const fileToUpload = selectedFile;
     setBusy(true);
     setMessage(null);
     setValidationResult(null);
+    setUploadProgress(0);
+    setUploadStageLabel(`Preparing ${fileToUpload.name}…`);
+
     try {
       const fd = new FormData();
       fd.append('businessId', String(activeBusiness.id));
-      fd.append('name', file.name);
-      fd.append('file', file);
-      const res = await apiFetch('/api/datasets/upload', { method: 'POST', body: fd });
+      fd.append('name', fileToUpload.name);
+      fd.append('file', fileToUpload, fileToUpload.name);
+
+      const res = await uploadFormDataWithProgress(fd, fileToUpload.name);
+      hasPendingRef.current = true;
       setPendingUpload(res);
       setMapping(res.suggestedMapping || {});
       setValidationResult({
@@ -112,7 +247,8 @@ export const DatasetManagementPage: React.FC = () => {
         limitations: res.limitations || [],
         qualityReport: res.qualityReport,
       });
-      const msg = `Staged "${file.name}" (Upload ID: ${res.uploadId.slice(0, 8)}…, ${res.dataset.rowCount} rows). Inspect the Data-Quality Report and confirm mapping to ingest.`;
+      setSelectedFile(null);
+      const msg = `Staged "${fileToUpload.name}" (Upload ID: ${res.uploadId.slice(0, 8)}…, ${res.dataset.rowCount} rows). Inspect the Data-Quality Report and confirm mapping to ingest.`;
       setMessage({ type: 'success', text: msg });
       pushToast({ variant: 'success', title: 'Dataset Staged', message: msg });
       await load();
@@ -122,7 +258,8 @@ export const DatasetManagementPage: React.FC = () => {
       pushToast({ variant: 'error', message: msg });
     } finally {
       setBusy(false);
-      e.target.value = '';
+      setUploadProgress(null);
+      setUploadStageLabel(null);
     }
   };
 
@@ -240,19 +377,82 @@ export const DatasetManagementPage: React.FC = () => {
               <Database className="w-3.5 h-3.5" />
               <span>Load UCI Online Retail II Benchmark</span>
             </button>
-            <label className={`${primaryBtnClass} cursor-pointer`}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              aria-label="Select dataset file (.csv, .xlsx, .xls)"
+              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              className="sr-only"
+              onChange={handleFileSelect}
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleTriggerFilePicker}
+              className={primaryBtnClass}
+            >
               <Upload className="w-3.5 h-3.5" />
               <span>Upload CSV / XLSX / XLS</span>
-              <input
-                type="file"
-                accept=".csv,.xlsx,.xls"
-                className="hidden"
-                onChange={handleFileUpload}
-              />
-            </label>
+            </button>
           </>
         }
       />
+
+      {selectedFile && (
+        <div className={`${surfaceCardClass} p-4 sm:p-5 space-y-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-cyan-950/40 border border-blue-200/80 dark:border-cyan-800/60 flex items-center justify-center shrink-0">
+                <FileSpreadsheet className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {selectedFile.name}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  {formatFileSize(selectedFile.size)} ·{' '}
+                  {(selectedFile.name.split('.').pop() || 'file').toUpperCase()} · Ready to upload
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleClearSelectedFile}
+                className={secondaryBtnClass}
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleUploadDataset}
+                className={primaryBtnClass}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{busy ? 'Uploading...' : 'Upload Dataset'}</span>
+              </button>
+            </div>
+          </div>
+
+          {uploadProgress !== null && (
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                <span>{uploadStageLabel || 'Uploading dataset…'}</span>
+                <span className="font-mono-tabular font-medium">{uploadProgress}%</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-blue-600 to-cyan-500 transition-all duration-150"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {message && <StatusBanner type={message.type}>{message.text}</StatusBanner>}
 

@@ -141,35 +141,87 @@ function normalizeHeader(h: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+function decodeCsvBuffer(buffer: Buffer): string {
+  // Handle UTF-16LE / UTF-16BE BOM from Excel exports
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return buffer.slice(2).toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const swapped = Buffer.allocUnsafe(buffer.length - 2);
+    for (let i = 2; i + 1 < buffer.length; i += 2) {
+      swapped[i - 2] = buffer[i + 1];
+      swapped[i - 1] = buffer[i];
+    }
+    return swapped.toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  return buffer.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 export function parseUploadedBuffer(
   buffer: Buffer,
   fileName: string,
 ): { rows: Array<Record<string, unknown>>; fileFormat: string } {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
   if (ext === 'csv') {
-    const text = buffer.toString('utf8');
-    const parsed = Papa.parse<Record<string, unknown>>(text, {
-      header: true,
-      skipEmptyLines: true,
-      dynamicTyping: false,
-    });
+    const text = decodeCsvBuffer(buffer);
+    if (!text.trim()) {
+      throw new Error('CSV file is empty.');
+    }
+
+    const parseOpts = (delimiter?: string): Papa.ParseResult<Record<string, unknown>> =>
+      Papa.parse<Record<string, unknown>>(text, {
+        header: true,
+        ...(delimiter ? { delimiter } : {}),
+        skipEmptyLines: 'greedy',
+        dynamicTyping: false,
+        transformHeader: (h) => h.replace(/^\uFEFF/, '').trim(),
+      });
+
+    let parsed = parseOpts();
+    const fields = parsed.meta?.fields || [];
+    if (fields.length === 1 && fields[0].includes(';')) {
+      parsed = parseOpts(';');
+    } else if (fields.length === 1 && fields[0].includes('\t')) {
+      parsed = parseOpts('\t');
+    }
+
     if (parsed.errors.length > 0 && parsed.data.length === 0) {
       throw new Error(`CSV parse failed: ${parsed.errors[0].message}`);
     }
-    return { rows: parsed.data, fileFormat: 'csv' };
+
+    const cleanedRows = parsed.data
+      .map((row) => {
+        if ('__parsed_extra' in row) {
+          const { __parsed_extra: _extra, ...rest } = row as Record<string, unknown> & {
+            __parsed_extra?: unknown;
+          };
+          return rest;
+        }
+        return row;
+      })
+      .filter((row) => Object.values(row).some((v) => v !== null && v !== undefined && String(v).trim() !== ''));
+
+    return { rows: cleanedRows, fileFormat: 'csv' };
   }
 
   if (ext === 'xlsx' || ext === 'xls') {
     const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
-    const firstSheetName = workbook.SheetNames[0];
-    if (!firstSheetName) {
+    if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
       throw new Error('Excel workbook contains no worksheets.');
     }
-    const sheet = workbook.Sheets[firstSheetName];
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-      defval: '',
-      raw: false,
-    });
+    let rows: Array<Record<string, unknown>> = [];
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      if (!sheet) continue;
+      const parsed = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+        defval: '',
+        raw: false,
+      });
+      if (parsed.length > 0) {
+        rows = parsed;
+        break;
+      }
+    }
     return { rows, fileFormat: ext };
   }
 

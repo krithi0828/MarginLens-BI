@@ -86,6 +86,23 @@ const upload = multer({
   limits: { fileSize: 15 * 1024 * 1024 },
 });
 
+const handleDatasetFileUpload: express.RequestHandler = (req, res, next) => {
+  upload.single('file')(req, res, (err: any) => {
+    if (err) {
+      if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({
+            error: 'File exceeds the 15 MB maximum upload size limit.',
+          });
+        }
+        return res.status(400).json({ error: `File upload error: ${err.message}` });
+      }
+      return res.status(400).json({ error: err?.message || 'Invalid multipart upload request.' });
+    }
+    next();
+  });
+};
+
 const STAGING_TTL_MS = 24 * 60 * 60 * 1000;
 
 async function cleanupExpiredStagedUploads(businessId?: number): Promise<number> {
@@ -874,11 +891,14 @@ apiRouter.delete('/products/:id', requireAuth, async (req: AuthRequest, res) => 
   }
 });
 
-apiRouter.post('/products/import', requireAuth, upload.single('file'), async (req: AuthRequest, res) => {
+apiRouter.post('/products/import', requireAuth, handleDatasetFileUpload, async (req: AuthRequest, res) => {
   try {
     const biz = await resolveBusinessForUser(req, res, req.body?.businessId);
     if (!biz) return;
     if (!req.file) return res.status(400).json({ error: 'CSV or XLSX file is required.' });
+    if (!req.file.buffer || req.file.size === 0) {
+      return res.status(400).json({ error: `Selected file "${req.file.originalname}" is empty (0 bytes).` });
+    }
 
     const { rows } = parseUploadedBuffer(req.file.buffer, req.file.originalname);
     let imported = 0;
@@ -1028,12 +1048,15 @@ apiRouter.delete('/datasets/staged/:uploadId', requireAuth, async (req: AuthRequ
   }
 });
 
-apiRouter.post('/datasets/upload', requireAuth, upload.single('file'), async (req: AuthRequest, res) => {
+apiRouter.post('/datasets/upload', requireAuth, handleDatasetFileUpload, async (req: AuthRequest, res) => {
   try {
     const biz = await resolveBusinessForUser(req, res, req.body?.businessId);
     if (!biz) return;
     if (!req.file) {
       return res.status(400).json({ error: 'Please select a CSV, XLSX, or XLS file to upload.' });
+    }
+    if (!req.file.buffer || req.file.size === 0) {
+      return res.status(400).json({ error: `Selected file "${req.file.originalname}" is empty (0 bytes).` });
     }
 
     await cleanupExpiredStagedUploads(biz.id);
@@ -2515,11 +2538,14 @@ apiRouter.post('/competitors', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-apiRouter.post('/competitors/import', requireAuth, upload.single('file'), async (req: AuthRequest, res) => {
+apiRouter.post('/competitors/import', requireAuth, handleDatasetFileUpload, async (req: AuthRequest, res) => {
   try {
     const biz = await resolveBusinessForUser(req, res, req.body?.businessId);
     if (!biz) return;
     if (!req.file) return res.status(400).json({ error: 'CSV or XLSX file is required.' });
+    if (!req.file.buffer || req.file.size === 0) {
+      return res.status(400).json({ error: `Selected file "${req.file.originalname}" is empty (0 bytes).` });
+    }
 
     const { rows } = parseUploadedBuffer(req.file.buffer, req.file.originalname);
     const prodRows = await db.select().from(products).where(eq(products.businessId, biz.id));
