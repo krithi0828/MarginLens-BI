@@ -1,0 +1,11 @@
+.venv/
+artifacts/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.git/
+*.md
+Dockerfile
+cloudbuild.yaml
+.dockerignore

@@ -1,0 +1,6 @@
+{
+  "name": "MarginLens BI",
+  "description": "AI-driven dynamic pricing optimization, demand forecasting, and profitability intelligence platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
